@@ -19,7 +19,52 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston,
 MA 02110-1301, USA.
 """
 
-import logging, sys
+import locale, logging, sys
+
+DEFAULT_LOCALE_FALLBACKS: tuple[str, ...] = (
+    "C.UTF-8",
+    "en_US.UTF-8",
+    "en_GB.UTF-8",
+    "C",
+)
+
+
+def configure_locale(
+    preferred: str | None,
+    logger: logging.Logger | None = None,
+    fallbacks: tuple[str, ...] = DEFAULT_LOCALE_FALLBACKS,
+) -> str | None:
+    """Set LC_ALL to ``preferred``, falling back when it is unavailable.
+
+    Tries ``preferred`` first and then ``fallbacks`` in order (skipping empty
+    and duplicate entries), returning the locale that succeeded or ``None``
+    if none could be applied.
+    """
+    log = logger or logging.getLogger(__name__)
+    candidates: list[str] = []
+    for candidate in (preferred, *fallbacks):
+        if candidate and candidate not in candidates:
+            candidates.append(candidate)
+
+    for index, candidate in enumerate(candidates):
+        try:
+            locale.setlocale(locale.LC_ALL, candidate)
+        except locale.Error as err:
+            if index == 0 and preferred and candidate == preferred:
+                log.warning(
+                    "Locale %s unavailable (%s); trying fallback locales.",
+                    candidate,
+                    err,
+                )
+            else:
+                log.debug("Fallback locale %s unavailable: %s", candidate, err)
+            continue
+        if candidate != preferred:
+            log.info("Using fallback locale %s.", candidate)
+        return candidate
+
+    log.error("Could not set any locale from candidates: %s", candidates)
+    return None
 
 def configure_persistence(configs) -> None:
     """Set up how this process opens storage, before any route runs.
@@ -52,7 +97,6 @@ def run_web(*argv) -> None:
         # ~ import sys
         # ~ import glob
         # ~ import asyncio
-        import locale
         import uvicorn
         import quart_flask_patch
         from importlib import import_module
@@ -96,12 +140,7 @@ def run_web(*argv) -> None:
         logger: object = logging.getLogger(name)
     
         logger.debug(f"Setting locale to {config.locale}...")
-        try:
-            locale.setlocale(locale.LC_ALL, config.locale)
-        except Exception as e:
-            logger.error(f"""Can't set locale to {config.locale}, make sure your \
-    system locale is set and available""")
-            logger.exception(e)
+        configure_locale(config.locale, logger=logger)
     
         try:
             _bots: object = import_module(f"instance._bots_{argv[2]}")
